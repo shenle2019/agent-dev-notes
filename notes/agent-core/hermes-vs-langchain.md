@@ -1,13 +1,10 @@
-# 2-1-5 Hermes Agent 是什么？它和 LangChain、LangGraph 的区别
-
-> 课程：第 2 周 · 2-1 第 1 章
-> 来源：讲解视频 2-1-5 + 讲义《4.5 Hermes Agent 是什么？它和 LangChain、LangGraph 的关系是什么？》
+# Hermes Agent 是什么？它和 LangChain、LangGraph 的区别
 
 ## 一句话说清
 
 三者不在同一层：**LangChain 是“标准开发工具箱”，LangGraph 是“底层工程骨架”，Hermes Agent 是“智能助理整机”**。不是谁替代谁，而是层级互补。
 
-## 本讲要解决的问题
+## 要解决的问题
 
 1. Hermes、LangChain、LangGraph 各自是什么定位？
 2. 它们的关键区别（记忆、学习、场景）？
@@ -103,5 +100,5 @@
 
 ## 延伸与关联
 
-- 2-1-6 Hermes 成长型生态：记忆、MCP、A2A、Skills 的具体机制。
-- 2-1-9 项目架构：LangChain（基础能力）+ LangGraph（流程编排）+ Hermes（工程治理）。
+- [Hermes 成长型生态](hermes-ecosystem.md)：记忆、MCP、A2A、Skills 的具体机制。
+- [项目架构](tech-stack.md)：LangChain（基础能力）+ LangGraph（流程编排）+ Hermes（工程治理）。

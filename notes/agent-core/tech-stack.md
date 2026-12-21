@@ -1,13 +1,10 @@
-# 2-1-9 项目技术选型与项目架构分析
-
-> 课程：第 2 周 · 2-1 第 1 章
-> 来源：讲解视频 2-1-9 + 讲义《4.9 项目技术选型与项目架构分析》
+# 项目技术选型与项目架构分析
 
 ## 一句话说清
 
 这个项目（学习 + 语音面试）用 Vue3 + FastAPI 打前后端，用 **LangChain 给能力、LangGraph 给流程、Hermes 做工程治理**，再配 MinIO/ChromaDB/MySQL，按**七层架构**解耦。
 
-## 本讲要解决的问题
+## 要解决的问题
 
 1. 技术选型的 4 条原则是什么？
 2. 前端、后端、AI 框架、存储、多模态、工程化分别选了什么、为什么？
@@ -128,6 +125,6 @@ MySQL 保存用户信息、对话记录、笔记及转写文本等结构化数�
 
 ## 延伸与关联
 
-- 2-1-5：LangChain/LangGraph/Hermes 三者关系。
-- 2-1-10：为此项目安装 Python、Node、Git 与 AI 编程工具。
-- 2-1-11：用 Cursor 五步法高效实现项目。
+- [Hermes 与 LangChain/LangGraph](hermes-vs-langchain.md)：LangChain/LangGraph/Hermes 三者关系。
+- [开发工具安装与 AI 编程入门](dev-tools.md)：为此项目安装 Python、Node、Git 与 AI 编程工具。
+- [Cursor 高效开发工作流](cursor-workflow.md)：用 Cursor 五步法高效实现项目。

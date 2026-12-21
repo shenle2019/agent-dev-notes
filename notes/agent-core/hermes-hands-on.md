@@ -1,13 +1,10 @@
-# 2-1-8 Hermes Agent 实操手册（安装 · 配置 · 接消息平台）
-
-> 课程：第 2 周 · 2-1 第 1 章
-> 来源：讲解视频 2-1-8 + 配套手册《Hermes Agent 全面学习实操手册》(docx)
+# Hermes Agent 实操手册（安装 · 配置 · 接消息平台）
 
 ## 一句话说清
 
 Hermes 是一个**开源、带持久记忆、能自动学技能、可持续进化**的智能体框架：装好、配一个模型 API key、选好模型、接上消息平台，就能当数字同事用；后面还可以用 Python 做二次开发。
 
-## 本讲要解决的问题
+## 要解决的问题
 
 1. 装之前要准备什么（环境、硬件、密钥）？
 2. 怎么装、怎么配 key、怎么选模型？
@@ -186,6 +183,7 @@ hermes gateway status
 
 ## 延伸与关联
 
-- 2-1-5 / 2-1-6 / 2-1-7：Hermes 的定位、生态与对比。
-- 2-1-9：后续用 Hermes 做项目工程治理层。
+- [Hermes 与 LangChain/LangGraph](hermes-vs-langchain.md)：Hermes 的定位与三者关系。
+- [Hermes vs OpenClaw](hermes-vs-openclaw.md)：两种生态路线对比。
+- [技术选型与项目架构](tech-stack.md)：后续用 Hermes 做项目工程治理层。
 - 提前提示：Windows 需要 WSL2，本机环境差异要在动手前确认。

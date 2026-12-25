@@ -9,6 +9,7 @@
 - [前端骨架搭建](notes/frontend-skeleton/)（10 篇：功能拆分、交互流程、页面结构、UI 与组件、Vue3.5、Vite、静态页面骨架）
 - [FastAPI 后端架构](notes/fastapi-backend/)（13 篇：FastAPI 核心、分层、错误处理、ORM 迁移、配置日志、健康检查、注册安全、JWT、文件上传、版本管理、Redis 缓存、接入大模型、后端总结）
 - [数据建模与前后端联调](notes/data-modeling-integration/)（13 篇：验收基准、会话与消息表、面试表、资源表、MinIO、过期清理、完整性验收、消息分页、聊天记录回显、前后端联调、会话生命周期、多模态分段、总结）
+- [LangChain 工程化落地](notes/langchain-engineering/)（14 篇：为什么需要框架、五大组件、模型参数、提示词模板与 LCEL、短期与长期记忆、轻量 Agent、三层工程化、模型层、提示词层、记忆层、SSE 流式、Markdown 渲染、总结）
 - [面试学习平台](platform/README.md)（预留）
 
 ## 结构
@@ -24,3 +25,4 @@
 - 2026-12-22：新增「前端骨架搭建」10 篇。
 - 2026-12-24：新增「FastAPI 后端架构」13 篇。
 - 2026-12-24：新增「数据建模与前后端联调」13 篇。
+- 2026-12-25：新增「LangChain 工程化落地」14 篇。

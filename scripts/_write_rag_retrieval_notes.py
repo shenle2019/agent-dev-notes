@@ -1003,6 +1003,227 @@ NOTES["12-summary.md"] = """# 总结：RAG 读侧一张图
    答：检索质量（评测集 + 去重 + top_k 动态 + 阈值调参）、异步入库与状态表、异常补偿；最后才是 prompt 微调。
 """
 
+
+NOTES["13-end-to-end-walkthrough.md"] = """# 全链路走一遍：从上传简历到带来源的回答
+
+## 一句话说清
+
+同一份资料，写侧走「上传 → 解析 → 切块 → 向量化 → 双库落盘」，读侧走「问题向量化 → 带过滤召回 → 阈值/截断 → 拼提示词 → 流式生成 → 来源回传」；两侧共用同一个向量模型与维度，靠 `user_id` 过滤保证只读自己的资料。
+
+## 要解决的问题
+
+1. 用户问「我简历里的项目经历有哪些？」，系统里依次发生了什么？
+2. 写侧和读侧靠什么衔接（共享哪些常量）？
+3. 回答后面那「参考了 N 个知识片段」从哪来、怎么一步步到前端？
+4. 哪一步出问题，会表现成什么现象？
+
+## 知识地图
+
+```
+写侧（上传时做一次）
+上传字节 → 解析（pypdfium2 / docx / txt）→ 清洗去重 → 递归切块 500/50
+        → text-embedding-v4（1024 维）→ Qdrant（uuid + vector + payload）
+        → MySQL knowledge_chunks（原文 + vector_id）
+
+读侧（每次提问）
+request_text → should_retrieve → 问题向量化（text_type="query"）
+        → Qdrant query_points（filter user_id，limit top_k=3）
+        → MySQL fetch_chunks_by_vector_ids → score ≥ 0.4 → text ≤ 800
+        → format_retrieved_chunks → build_rag_system_prompt（只加规则）
+        → build_stream_chain_context（资料拼进 user）
+        → LLM 流式 → SSE start / delta / done(sources) / error
+        → 前端 MessageBubble「参考了 N 个知识片段」
+        → 落库 reference_sources = [{chunk_id, score}]
+```
+
+## 核心概念
+
+| 环节 | 谁来做 | 产物 | 代码位置 |
+| --- | --- | --- | --- |
+| 上传 | `POST /upload/file` | resource 记录 | `app/routes/upload_routes.py` |
+| 解析 | `_parse_pdf / _parse_docx / _parse_txt` | 纯文本 | `app/rag/core.py` |
+| 切块 | `_split_chunks` | 500 字一块、50 重叠 | `app/rag/core.py` |
+| 向量化 | `_generate_embeddings` | 1024 维向量 | `app/rag/core.py` |
+| 写入 Qdrant | `_upsert_chunks` | point（vector + payload） | `app/rag/core.py` |
+| 写入 MySQL | `save_chunks` | `knowledge_chunks` 行 | `app/rag/chunk_store.py` |
+| 检索 | `search_similar_chunks` | 候选 chunks + score | `app/rag/retriever.py` |
+| 注入 | `format_retrieved_chunks` / `build_rag_system_prompt` | 【参考资料】 + 规则 | `app/agent/prompt_layer.py` |
+| 流式与来源 | `stream_chat_service.stream_chat` | SSE done.sources | `app/services/stream_chat_service.py` |
+| 展示 | `MessageBubble.vue` | 折叠来源面板 | `agent-frontend-project` |
+
+## 流程与对比
+
+**把一次问答拆成 12 步**
+
+1. 上传：`RagService.ingest_from_bytes(...)` 把临时文件写盘，交给 `ingest_file` 入库。
+2. 解析：PDF 用 pypdfium2 抽字；每页平均字符数低于 `_SCANNED_PDF_AVG_CHARS`（20）就按 150 DPI 渲染成图走 OCR。
+3. 清洗去重：`_filter_and_dedupe_chunks` 去空白、丢掉短于 `MIN_CHUNK_LEN`（20）的块、内容哈希去重。
+4. 切块：`_split_chunks` —— `CHUNK_SIZE=500`、`OVERLAP=50`，优先在标题/段落/句末切。
+5. 向量化：`EMBEDDING_MODEL="text-embedding-v4"`、`EMBEDDING_DIM=1024`、`EMBED_BATCH_SIZE=10`。
+6. 落库：Qdrant point id 用 `uuid4()`，payload 带 `user_id / doc_category / file_name / chunk_index`；MySQL 写 `KnowledgeChunk(vector_id=...)`。
+7. 提问：进入 `stream_chat`，先看 `LongTermMemory.should_write(...)`（长期记忆写入优先，是就跳过 RAG）。
+8. 判断：`should_retrieve(request_text)` 为真才检索（空输入、寒暄这类纯闲聊跳过）。
+9. 召回：`search_similar_chunks(query, user_id, db, top_k=3)` —— 必须带 `user_id` 过滤，这是权限边界。
+10. 清洗：`score < 0.4` 丢掉；`text` 超过 800 截断；再 `format_retrieved_chunks` 拼出【参考资料】。
+11. 生成：`build_rag_system_prompt` 只把使用规则写进 system；资料经 `build_stream_chain_context` 拼进 user，system 里的 `{}` 转义成 `{{}}`。
+12. 回传：SSE `delta` 只带文本，`done` 带 `response_text` 和 `sources`；前端把 sources 挂到消息上；同时数据库只存 `reference_sources`（chunk_id + score），历史回显时 `_build_reference_sources` 回查原文。
+
+**一次示例（数值仅示意）**：问「我简历里的项目经历有哪些？」→ top_k=3 召回 → 阈值后剩 2 条 → 回答写完，done.sources 2 条 → 前端显示「参考了 2 个知识片段」，两条相关度 61% / 58%。
+
+**哪一步坏了会怎样**
+
+| 出错环节 | 现象 |
+| --- | --- |
+| OCR 没触发 | 扫描件解析出空/很少字，查不到 |
+| 切块过大 / 过小 | 召回片段不完整或语义被切断 |
+| 嵌入模型或维度不一致 | 检索不到或直接报错 |
+| 漏了 user_id 过滤 | 可能读到别人的资料（越权） |
+| 阈值过严 | 总是走「本次未检索到相关参考资料」兜底 |
+| system 里 `{}` 没转义 | 模板报错，整轮回答失败 |
+| sources 没回传 | 回答正常但没有来源 |
+
+## 常见误区
+
+- **以为模型「读完了整个知识库」**：它只看到这一轮检索出来的 top_k 个片段。
+- **以为上传立刻可用**：要等 ingest 完成（当前上传接口是同步入库）。
+- **以为问题向量可以用别的模型**：必须与写侧同模型同维度同集合。
+- **以为 0.4 阈值是「相关」保证**：那只是最低门槛。
+- **以为来源是模型写的**：来源是检索结果的元数据，由 done 帧与历史回查给出。
+
+## 自测（带答案）
+
+1. 写侧的五个动作是什么？
+   答：解析 → 清洗去重 → 切块 → 向量化 → 写 Qdrant 与 MySQL。
+2. 读侧的四步是什么？
+   答：问题向量化 → 带 user_id 过滤的 Qdrant 召回 → 阈值/截断并拼资料 → 拼提示词 → 流式生成、回传来源。
+3. 写读两侧必须一致的常量有哪些？
+   答：`EMBEDDING_MODEL`、`EMBEDDING_DIM`、Qdrant 的集合名（`knowledge_chunks`）。
+4. 用户发「你好」会检索吗？
+   答：不会，`should_retrieve` 把它当成闲聊跳过了。
+5. 一次检索怎么变成「参考了 N 个知识片段」？
+   答：done.sources → `finish(fullText, sources)` 写进 `assistantMessage.sources` → `MessageBubble` 的 `displaySources` 计算属性渲染。
+
+## 面试题
+
+1. **请你完整讲一遍 RAG 的链路，从上传文件到用户看到回答。**
+   答：按上面的 12 步讲，写侧讲清楚解析、切块、向量化、双库；读侧讲清楚问题向量化、带 user_id 过滤的召回、阈值过滤、截断、拼提示词、流式生成与来源回传。
+2. **为什么向量库和 MySQL 都要存？靠什么关联？**
+   答：Qdrant 只存向量、分数和少量 payload；原文存在 MySQL 的 `knowledge_chunks`。两边用 `vector_id`（Qdrant point id）关联，再用 `resource_id` 回到文件。重建向量只要重算向量，不用重新解析原文。
+3. **这套 RAG 的「可信」体现在哪几层？**
+   答：数据隔离（user_id 过滤）→ 相关性门槛（0.4 阈值）→ 规则约束（按资料作答、不编造、无资料要说不知道）→ 来源可追溯（文件名、相关度、原文，历史回显可回查）。
+4. **如果回答和资料对不上，你怎么排查？**
+   答：先看本轮有没有检索结果、score 多少（是不是阈值/召回的锅）；再看检索到的 chunk 本身是否正确（解析、切块的问题）；然后看 prompt 是否把资料放对位置、转义是否有误；最后才是模型与提示词调参。
+"""
+
+NOTES["14-frontend-acceptance.md"] = """# 前端落地与验收：从 sources 到「参考了 N 个知识片段」
+
+## 一句话说清
+
+后端把 `sources` 放进 SSE 的 `done` 事件与历史消息里，前端只是把它落到 `UiMessage.sources`，由 `MessageBubble` 统一渲染成可折叠的「参考了 N 个知识片段」；验收就围绕「正常检索、历史回显、闲聊无来源、无关内容不展示」四类场景。
+
+## 要解决的问题
+
+1. 前端改了哪几处？各自负责什么？
+2. 流式回答时，来源要等到什么时候才出现？
+3. 刷新或切换会话后，来源为什么还在？
+4. 怎么测才算「验收通过」？
+
+## 知识地图
+
+```
+types/chat.ts        KnowledgeSource { file_name, score, chunk_index?, resource_id?, text?, text_preview? }
+                     SessionRecord.sources?     UiMessage.sources?
+useSessionStreamSender.ts   done → pending.finish(event.response_text, event.sources)
+StudyRoom.vue / InterviewRoom.vue
+                     finish(...) → assistantMessage.sources = 非空则赋值，否则 undefined
+                     历史映射 → sources: item.sources || undefined
+MessageBubble.vue    displaySources = props.message.sources ?? []
+                     summary「参考了 N 个知识片段」
+                     每条：📄 file_name、相关度 formatScore(score)、text（>160 字折叠）
+```
+
+## 核心概念
+
+| 名称 | 说明 |
+| --- | --- |
+| `KnowledgeSource` | 前端来源类型：`file_name`、`score`、`chunk_index?`、`resource_id?`、`text?`、`text_preview?` |
+| `displaySources` | `computed(() => props.message.sources ?? [])`，空数组不渲染 |
+| `formatScore` | `` `${Math.round(score * 100)}%` ``，后端给的是 0–1 的小数 |
+| `isLongText` | `length > 160` 才需要「展开全文」 |
+| `sourceViewKey(idx)` | `${props.message.id}-source-${idx}`，每条消息各自记展开状态 |
+| `requestEpoch` / `streamEpoch` | 只认本轮请求的事件，旧流回调直接丢弃，防串写 |
+| `syncAfterDone` | StudyRoom 流结束后 `loadMessages(true)` 回拉一次服务端消息 |
+
+## 流程与对比
+
+**流式时**：`delta` 只往 `assistantMessage.text` 追加文本；直到 `done` 才执行 `pending.finish(event.response_text, event.sources)` → `assistantMessage.sources = Array.isArray(sources) && sources.length ? sources : undefined`。所以来源面板在回答结束后才出现。
+
+**历史回显**：`loadMessages` 把 `item.sources` 映射为 `assistantMessage.sources`（`: item.sources || undefined`）。这个 `item.sources` 是后端接口按 chunk_id 回查 chunk 原文后再返回的。
+
+**渲染**：`<details class="source-collapse">`，summary 是「参考了 {{ displaySources.length }} 个知识片段」；每条 `<div class="source-item">` 显示 `📄 {{ source.file_name }}`、`相关度 {{ formatScore(source.score) }}`、原文（长文默认截断，点「展开全文」）。只有 `role === 'assistant' && displaySources.length` 才显示。
+
+**验收用例（四类必测）**
+
+| # | 场景 | 操作 | 期望 |
+| --- | --- | --- | --- |
+| 1 | 正常检索 | 上传资料等入库成功，问相关的问题 | 回答后出现「参考了 N 个知识片段」，展开有文件名、相关度百分比、原文 |
+| 2 | 历史回显 | 发完切去别的会话再切回来 / 刷新页面 | 来源还在，条数与内容一致 |
+| 3 | 闲聊无来源 | 发「你好」「谢谢」 | 不显示来源折叠（被 should_retrieve 跳过） |
+| 4 | 无关内容不展示 | 问知识库没有的问题 | 低于阈值 → 无来源，模型按兜底提示作答 |
+
+**手工测试步骤**
+
+1. 登录后进入学习/面试房间，上传 PDF / Word / TXT 并选文档类别；
+2. 等入库完成（上传接口同步返回 201）；
+3. 提问，在浏览器 Network 里看流式响应：`start` → 多个 `delta` → `done`；
+4. 检查 `done.sources` 里每条的 `chunk_id / resource_id / chunk_index / file_name / score / text`；
+5. 刷新页面/切换会话，确认历史消息仍带来源；
+6. 发闲聊，确认无 sources；
+7. 发无关问题，确认无 sources；
+8. （可选）删除资源后回看历史：来源会显示「该参考片段已被删除」。
+
+**前端的几个小细节**
+
+- 空数组要设成 `undefined`（`sources.length ? sources : undefined`），别让 `displaySources` 显示「参考了 0 个知识片段」。
+- 展开状态按 `message.id + index` 存，不按全局下标，否则切消息会串。
+- 超过 160 字折叠的是来源原文，不影响正文。
+- 流式回调里一定先判断 `requestEpoch === streamEpoch.value && getActiveSessionId() === sessionId`。
+
+## 常见误区
+
+- **只在 done 时取文本，忘了取 sources**：回答有了，来源栏永远不出现。
+- **把 score 当 0–100 直接显示**：实际是 0–1，要乘 100 再取整。
+- **刷新后来源消失**：没有把历史消息里的 `sources` 映射到 `assistantMessage.sources`。
+- **闲聊也带来源**：`should_retrieve` 跳过时不会返回 sources。
+- **前端自己按文本搜索 / 自己造来源**：来源只能是后端给的 `sources`。
+- **把「参考了 N 个」当成来源是否相关的判断**：它只表示本轮传回了 N 条，相关度要看每条百分比。
+
+## 自测（带答案）
+
+1. `KnowledgeSource` 有哪些字段？
+   答：`file_name`、`score`，可选的 `chunk_index`、`resource_id`、`text`、`text_preview`。
+2. `score = 0.6234` 显示成什么？
+   答：`Math.round(0.6234 * 100) = 62` → `62%`。
+3. 为什么「参考了 N 个知识片段」在流式最后才出现？
+   答：sources 只在 `done` 事件里，`delta` 阶段只追加文本。
+4. 切换会话再回来，来源为什么还在？
+   答：后端历史接口返回每条消息的 `sources`（由 `_build_reference_sources` 回查 `knowledge_chunks` 得到），前端映射进 `assistantMessage.sources`。
+5. 被引用的 chunk 后来删了，历史里显示什么？
+   答：后端回查出空文本并给出「该参考片段已被删除」的提示，前端照常显示该条来源。
+
+## 面试题
+
+1. **前端怎么展示 RAG 的来源？为什么放折叠里？**
+   答：`MessageBubble` 用 `displaySources` 渲染 `<details>` 折叠，summary「参考了 N 个知识片段」，展开是每条的文件名、相关度百分比和原文。折叠是为了不打断阅读，同时想看的人能追到原文。
+2. **怎么保证流式回答的来源不串到别的会话？**
+   答：`useSessionStreamSender` 用自增的 `streamEpoch`，发送时记下 `requestEpoch` 并校验 `getActiveSessionId() === sessionId`，不匹配的回调直接 return；`stopActiveStream` 也是自增 epoch 让旧回调失效。
+3. **给这个 RAG 功能设计验收用例，你测哪几类？**
+   答：正常检索（有回答有来源）、历史回显（刷新/切换后来源还在）、闲聊无来源（should_retrieve 跳过）、无关内容不展示（低于阈值不给来源）；再加长文本展开、相关度格式、多来源排序等细节。
+4. **sources 为什么不能只放在前端内存里？**
+   答：刷新就没了。回答落地时数据库存 `reference_sources = [{chunk_id, score}]`，历史接口按 chunk_id 回查 chunk 原文与文件名，才能做到可追溯、也不复制原文。
+"""
+
+
 README = """# RAG 检索增强：读侧检索、过滤与来源
 
 知识库「存进去」之后，这一主题讲怎么「读出来」：问题向量化、带权限过滤的向量检索、阈值与截断、拼进提示词、流式回答并带出可追溯的来源。
@@ -1023,6 +1244,8 @@ README = """# RAG 检索增强：读侧检索、过滤与来源
 | 10 | [要不要检索](10-should-retrieve-and-memory.md) | should_retrieve 的轻量跳过与记忆写入优先 |
 | 11 | [讲解与代码的差异](11-code-vs-notes-gaps.md) | 以代码为准的差异清单 |
 | 12 | [总结](12-summary.md) | 读侧一张图与三个必背点 |
+| 13 | [全链路走一遍](13-end-to-end-walkthrough.md) | 从上传简历到带来源回答的 12 步 |
+| 14 | [前端落地与验收](14-frontend-acceptance.md) | sources → 「参考了 N 个知识片段」与四类验收 |
 
 ## 读法
 
@@ -1031,6 +1254,7 @@ README = """# RAG 检索增强：读侧检索、过滤与来源
 - 05 → 06 → 07：检索函数 → 三层控制 → 拼提示词。
 - 08 → 09 → 10：来源怎么传、前端怎么显示、什么时候跳过检索。
 - 11 → 12：代码差异与总结。
+- 13 → 14：把整条链路串起来走一遍，再对前端和验收的场景清单。
 
 ## 主线
 
